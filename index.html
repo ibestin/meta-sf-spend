@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Meta Ads to Salesforce Dashboard</title>
 <style>
-:root{--bg:#f5f6f8;--card:#fff;--ink:#1c2430;--mut:#6b7686;--line:#e2e6ec;--acc:#1f5eff;--head:#eef1f6;--warn:#b45309;--bad:#b91c1c;--ok:#15803d;--w1:190px;--w2:92px}
+:root{--bg:#f5f6f8;--card:#fff;--ink:#1c2430;--mut:#6b7686;--line:#e2e6ec;--acc:#1f5eff;--head:#eef1f6;--warn:#b45309;--bad:#b91c1c;--ok:#15803d;--w1:230px;--w2:92px}
 @media(prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1a2029;--ink:#e6eaf0;--mut:#93a0b2;--line:#2a323e;--acc:#6b9cff;--head:#222a35;--warn:#f0b35a;--bad:#f28b8b;--ok:#6ccf8e}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
@@ -36,12 +36,18 @@ table.g{border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:1
 .g tr.cost td{color:var(--mut)}
 .g tr.cost td.c2{color:var(--ink)}
 .g td.na{color:var(--mut);font-weight:400}
-.g tr.adrow td{background:var(--head);border-bottom:none;padding-top:8px}
-.g tr.adrow .c1{white-space:normal}
+.g tr.nh td{background:var(--head);border-bottom:none;padding-top:8px}
+.g tr.nh .c1{white-space:normal;border-right:1px solid var(--line)}
+.g td.tgl{cursor:pointer}
+.g td.tgl:hover .adn,.g td.tgl:focus-visible .adn{color:var(--acc)}
+.g td.tgl:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.tg{display:inline-block;width:16px;color:var(--mut);font-size:11px}
+.g tbody.blk .c1{box-shadow:inset 3px 0 0 var(--lv,var(--acc))}
+.g tbody.d0{--lv:var(--acc)}.g tbody.d1{--lv:#0f9d8a}.g tbody.d2{--lv:#c47f00}.g tbody.d3{--lv:#8a5cf6}
 .adn{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ads,.sum{color:var(--mut);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sum b{color:var(--ink);font-weight:600}
-.g tbody.blk tr:last-child td{border-bottom:2px solid var(--line)}
+.g tbody.d0 tr:last-child td{border-bottom:2px solid var(--line)}
 .tools{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:10px}
 .tools input[type=search]{min-width:260px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px;margin-bottom:18px}
@@ -113,14 +119,15 @@ const MAXD=400;               // max date columns rendered
 const CHUNK=20;               // ad blocks rendered per scroll step
 
 /* ---------- State ---------- */
-const S={tab:'dash',dash:'daily',preset:'last30',from:'',to:'',newest:false,search:'',sort:'spend',hideInactive:true,dmy:true,files:{},errors:{},warns:{},busy:{},idbOk:true};
+const S={tab:'dash',dash:'daily',preset:'last30',from:'',to:'',newest:false,search:'',sortBy:'name',hideInactive:true,dmy:true,files:{},errors:{},warns:{},busy:{},idbOk:true};
 let D=null;
-const PREF_KEYS=['tab','dash','preset','from','to','newest','sort','hideInactive','dmy'];
+const PREF_KEYS=['tab','dash','preset','from','to','newest','sortBy','hideInactive','dmy'];
 const PK=EMB?'metaSfDash.embed.prefs.v1.'+EMB.exportedAt:'metaSfDash.prefs.v1';
 function loadPrefs(){
   const apply=p=>{for(const k of PREF_KEYS)if(k in p)S[k]=p[k];};
   if(EMB&&EMB.prefs)apply(EMB.prefs);
   try{apply(JSON.parse(localStorage.getItem(PK)||'{}'));}catch(e){}
+  if(!['dash','detail','model','zone','data'].includes(S.tab))S.tab='dash';
   if(EMB&&S.tab==='data')S.tab='dash';
 }
 function savePrefs(){try{const o={};for(const k of PREF_KEYS)o[k]=S[k];localStorage.setItem(PK,JSON.stringify(o));}catch(e){}}
@@ -429,7 +436,7 @@ window.addEventListener('resize',()=>{clearTimeout(rzT);rzT=setTimeout(()=>{if(l
 const DASHBOARDS=[{id:'daily',title:'Daily Lead Funnel',render:renderDaily}];
 
 function renderDaily(el){
-  if(!D||!D.ads.size){el.innerHTML='<div class="empty">No data yet. Open the Data tab and load Meta Spend and Meta Leads.</div>';return;}
+  if(!D||!D.ads.size){el.innerHTML='<div class="empty">No data yet. Open the Data Upload tab and load Meta Spend and Meta Leads.</div>';return;}
   const R=curRange(),dates=dateList(R.from,R.to),ord=S.newest?dates.slice().reverse():dates,av=avail();
   const tot=[0,0,0,0,0,0,0,0];
   for(const d of dates){const g=D.G[d];if(g)for(let i=0;i<NM;i++)tot[i]+=g[i];}
@@ -445,78 +452,149 @@ function renderDaily(el){
   }
   el.innerHTML=h+'</tbody></table></div>';
   drawChart($('#chartWrap',el),dates,av);
-  el._export=()=>{
-    const rows=[['Metric','Total'].concat(ord)];
-    for(const def of defs)rows.push([def.l,val(def,tot,av)].concat(ord.map(d=>val(def,D.G[d]||zero,av))));
-    return {name:'dashboard_'+R.from+'_to_'+R.to+'.csv',rows};
-  };
 }
 
-/* ---------- Detailed review ---------- */
+/* ---------- Review tabs: Campaign / Model / Zone (expandable hierarchy) ---------- */
 const DMET=[{l:'Spend (₹)',i:0},{l:'Leads',i:1},{l:'Fresh Leads',i:2},{l:'Invalid Leads',i:5},{l:'Qualified',i:3}];
-function detailModel(){
-  const R=curRange(),dates=dateList(R.from,R.to),q=S.search.toLowerCase().split(/\s+/).filter(Boolean),list=[];
-  for(const a of D.ads.values()){
-    if(q.length){const hay=(a.ad+' '+a.adset+' '+a.campaign).toLowerCase();if(!q.every(t=>hay.includes(t)))continue;}
-    const tot=[0,0,0,0,0,0,0,0];
-    for(const d of dates){const c=a.days[d];if(c)for(let i=0;i<NM;i++)tot[i]+=c[i];}
-    if(S.hideInactive&&!(tot[0]>0||tot[1]>0||tot[2]>0||tot[3]>0))continue;
-    list.push({a,tot});
-  }
-  const cpl=x=>x.tot[1]>0&&x.tot[0]>0?x.tot[0]/x.tot[1]:Infinity;
-  const cpq=x=>x.tot[3]>0&&x.tot[0]>0?x.tot[0]/x.tot[3]:Infinity;
-  const nm=x=>(x.a.ad+' '+x.a.adset).toLowerCase();
-  const sorts={spend:(x,y)=>y.tot[0]-x.tot[0],leads:(x,y)=>y.tot[1]-x.tot[1],qual:(x,y)=>y.tot[3]-x.tot[3],cpl:(x,y)=>cpl(x)-cpl(y)||0,cpq:(x,y)=>cpq(x)-cpq(y)||0,name:(x,y)=>nm(x)<nm(y)?-1:1};
-  list.sort((x,y)=>{const r=(sorts[S.sort]||sorts.spend)(x,y);return isNaN(r)?0:r;});
-  return {R,dates,list,ord:S.newest?dates.slice().reverse():dates};
+// Edit these lists to add or rename models / zones. Anything not recognised is grouped under GENERAL.
+const MODELS=['CARENS','CLAVISEV','SORENTO','SELTOS','SONET','SYROS','SYROSEV','CARNIVAL'];
+const ZONES=['ZONE1','ZONE2','ZONE3','ZONE4','ZONE5','ZONE6'];
+const GENERAL='GENERAL';
+const ZONE_RE=new RegExp('[^A-Z]ZONE\\s?0*(['+ZONES.map(z=>z.replace(/^ZONE/,'')).join('')+'])(?![0-9])');
+// Model: ignore case, spaces, hyphens and underscores ("Syros EV" = "SYROS-EV" = SYROSEV). The match that appears first in the
+// name wins; if two models start at the same place (SYROS / SYROSEV) the longer one wins.
+function modelOf(ad){
+  const s=String(ad==null?'':ad).toUpperCase().replace(/[^A-Z0-9]/g,'');let best=null,bi=Infinity;
+  for(const m of MODELS){const i=s.indexOf(m);if(i>=0&&(i<bi||(i===bi&&m.length>best.length))){best=m;bi=i;}}
+  return best||GENERAL;
 }
-function blockHTML(x,ord,av){
-  const a=x.a,t=x.tot;
+// Zone: "ZONE1", "Zone 1", "zone-1", "ZONE_01" all count as ZONE1. "ZONE 12" does not match (goes to GENERAL).
+function zoneOf(adset){
+  const s=' '+String(adset==null?'':adset).toUpperCase().replace(/[^A-Z0-9]+/g,' ')+' ';
+  const m=s.match(ZONE_RE);return m?'ZONE'+m[1]:GENERAL;
+}
+const LV={
+  campaign:{n:'Campaign',p:'campaigns',get:a=>a.campaign||'(no campaign)'},
+  adset:{n:'Ad set',p:'ad sets',get:a=>a.adset||'(no ad set)'},
+  ad:{n:'Ad',p:'ads'},
+  model:{n:'Model',p:'models',get:a=>modelOf(a.ad),gen:1},
+  zone:{n:'Zone',p:'zones',get:a=>zoneOf(a.adset),gen:1}
+};
+const TAB_LEVELS={detail:['campaign','adset','ad'],model:['model','campaign','adset','ad'],zone:['zone','campaign','adset','ad']};
+const EXP={detail:new Set(),model:new Set(),zone:new Set()};   // expanded node keys per tab (everything starts collapsed)
+const ZERO8=[0,0,0,0,0,0,0,0];
+
+function reviewModel(levels){
+  const R=curRange(),dates=dateList(R.from,R.to),q=S.search.toLowerCase().split(/\s+/).filter(Boolean),leaves=[];
+  for(const a of D.ads.values()){
+    if(q.length){const hay=(a.ad+' '+a.adset+' '+a.campaign+' '+modelOf(a.ad)+' '+zoneOf(a.adset)).toLowerCase();if(!q.every(t=>hay.includes(t)))continue;}
+    const tot=[0,0,0,0,0,0,0,0];
+    for(const d in a.days){if(d<R.from||d>R.to)continue;const c=a.days[d];for(let i=0;i<NM;i++)tot[i]+=c[i];}
+    if(S.hideInactive&&!(tot[0]>0||tot[1]>0||tot[2]>0||tot[3]>0))continue;
+    leaves.push({a,tot});
+  }
+  // Build the tree: every ad rolls its totals and daily values up into each ancestor.
+  const top={kids:new Map()},byId=[];
+  for(const x of leaves){
+    const a=x.a,path=[];let cur=top,pk='';
+    for(let di=0;di<levels.length;di++){
+      const lv=levels[di],leaf=lv==='ad',label=leaf?a.ad:LV[lv].get(a),key=leaf?a.key:nk(label);
+      pk+='\u0001'+lv+':'+key;
+      let n=cur.kids.get(key);
+      if(!n){n={id:byId.length,pk,lv,label,depth:di,leaf,a:leaf?a:null,kids:new Map(),list:[],tot:[0,0,0,0,0,0,0,0],days:leaf?a.days:{},gen:!leaf&&!!LV[lv].gen&&label===GENERAL};byId.push(n);cur.kids.set(key,n);}
+      path.push(n);cur=n;
+    }
+    const inner=path.filter(n=>!n.leaf);
+    path[path.length-1].tot=x.tot;
+    for(const n of inner)for(let i=0;i<NM;i++)n.tot[i]+=x.tot[i];
+    for(const d in a.days){
+      if(d<R.from||d>R.to)continue;const c=a.days[d];
+      for(const n of inner){const g=n.days[d]||(n.days[d]=[0,0,0,0,0,0,0,0]);for(let i=0;i<NM;i++)g[i]+=c[i];}
+    }
+  }
+  // Sort siblings at every level with the chosen sort. GENERAL is always last in the Model and Zone tabs.
+  const cpl=n=>n.tot[1]>0&&n.tot[0]>0?n.tot[0]/n.tot[1]:Infinity;
+  const cpq=n=>n.tot[3]>0&&n.tot[0]>0?n.tot[0]/n.tot[3]:Infinity;
+  const sorts={spend:(x,y)=>y.tot[0]-x.tot[0],leads:(x,y)=>y.tot[1]-x.tot[1],qual:(x,y)=>y.tot[3]-x.tot[3],cpl:(x,y)=>cpl(x)-cpl(y),cpq:(x,y)=>cpq(x)-cpq(y),name:()=>0};
+  const fn=sorts[S.sortBy]||sorts.name,lab=n=>n.label;
+  const cmp=(x,y)=>{
+    if(x.gen!==y.gen)return x.gen?1:-1;
+    const r=fn(x,y);
+    return isNaN(r)||r===0?lab(x).localeCompare(lab(y),'en',{numeric:true,sensitivity:'base'}):r;
+  };
+  const finish=p=>{p.list=Array.from(p.kids.values()).sort(cmp);for(const n of p.list)if(!n.leaf)finish(n);};
+  finish(top);
+  return {R,ord:S.newest?dates.slice().reverse():dates,roots:top.list,byId,leafCount:leaves.length};
+}
+function flatten(list,exp,out){
+  for(const n of list){out.push(n);if(!n.leaf&&exp.has(n.pk))flatten(n.list,exp,out);}
+  return out;
+}
+function nodeHTML(n,ord,av,exp,levels){
+  const t=n.tot,pad=n.depth*16,open=!n.leaf&&exp.has(n.pk);
   const cpl=t[1]>0&&t[0]>0?'₹'+nf.format(t[0]/t[1]):'–',cpq=t[3]>0&&t[0]>0?'₹'+nf.format(t[0]/t[3]):'–';
-  let h='<tbody class="blk"><tr class="adrow"><td class="c1" colspan="2"><div class="adn" title="'+esc(a.ad)+'">'+esc(a.ad)+'</div>'+
-    '<div class="ads" title="'+esc(a.adset+' | '+a.campaign)+'">'+esc(a.adset||'(no ad set)')+(a.campaign?' · '+esc(a.campaign):'')+'</div>'+
-    '<div class="sum">CPL <b>'+cpl+'</b> · CPQL <b>'+cpq+'</b></div></td><td colspan="'+ord.length+'"></td></tr>';
+  let meta=LV[n.lv].n;
+  if(!n.leaf){const nl=levels[n.depth+1],c=n.list.length;meta+=' · '+c+' '+(c===1?LV[nl].n.toLowerCase():LV[nl].p);}
+  const title=n.leaf?[n.a.ad,n.a.adset,n.a.campaign].filter(Boolean).join(' | '):n.label;
+  let h='<tbody class="blk d'+Math.min(n.depth,3)+'"><tr class="nh"><td class="c1'+(n.leaf?'':' tgl')+'" colspan="2" style="padding-left:'+(8+pad)+'px"'+
+    (n.leaf?'':' data-n="'+n.id+'" tabindex="0" role="button" aria-expanded="'+open+'"')+'>'+
+    '<div class="adn" title="'+esc(title)+'"><span class="tg">'+(n.leaf?'':open?'▾':'▸')+'</span>'+esc(n.label)+'</div>'+
+    '<div class="sum" style="padding-left:16px">'+meta+' · CPL <b>'+cpl+'</b> · CPQL <b>'+cpq+'</b></div></td><td colspan="'+ord.length+'"></td></tr>';
   for(const def of DMET){
-    h+='<tr><td class="c1" style="padding-left:18px">'+def.l+'</td>'+cellHTML('c2',val(def,t,av))+
-       ord.map(d=>cellHTML('',val(def,a.days[d]||[0,0,0,0,0,0,0,0],av))).join('')+'</tr>';
+    h+='<tr><td class="c1" style="padding-left:'+(24+pad)+'px">'+def.l+'</td>'+cellHTML('c2',val(def,t,av))+
+       ord.map(d=>cellHTML('',val(def,n.days[d]||ZERO8,av))).join('')+'</tr>';
   }
   return h+'</tbody>';
 }
-function renderDetail(el){
-  if(!D||!D.ads.size){el.innerHTML='<div class="empty">No data yet. Open the Data tab and load Meta Spend and Meta Leads.</div>';return;}
+function renderReview(el,tab){
+  if(!D||!D.ads.size){el.innerHTML='<div class="empty">No data yet. Open the Data Upload tab and load Meta Spend and Meta Leads.</div>';return;}
+  const levels=TAB_LEVELS[tab],exp=EXP[tab],av=avail(),firstHead=levels.map(l=>LV[l].n).join(' › ');
   el.innerHTML='<div class="tools">'+
-    '<input type="search" id="dq" placeholder="Search ad, ad set or campaign" value="'+esc(S.search)+'">'+
-    '<select id="ds">'+[['spend','Sort: Spend (high to low)'],['leads','Sort: Leads (high to low)'],['qual','Sort: Qualified (high to low)'],['cpl','Sort: Cost per Lead (low to high)'],['cpq','Sort: Cost per Qualified (low to high)'],['name','Sort: Name (A to Z)']].map(o=>'<option value="'+o[0]+'"'+(S.sort===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
+    '<input type="search" id="dq" placeholder="Search ad, ad set, campaign, model or zone" value="'+esc(S.search)+'">'+
+    '<select id="ds">'+[['name','Sort: Name (A to Z)'],['spend','Sort: Spend (high to low)'],['leads','Sort: Leads (high to low)'],['qual','Sort: Qualified (high to low)'],['cpl','Sort: Cost per Lead (low to high)'],['cpq','Sort: Cost per Qualified (low to high)']].map(o=>'<option value="'+o[0]+'"'+(S.sortBy===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
     '<label class="chk"><input type="checkbox" id="dh"'+(S.hideInactive?' checked':'')+'> Hide ads with no activity in range</label>'+
+    '<button class="btn" id="ea">Expand all</button><button class="btn" id="ca">Collapse all</button>'+
     '<span class="note" id="dc" style="margin:0"></span></div><div id="dbanner"></div><div class="scroller" id="dscroll"></div>';
-  const sc=$('#dscroll',el);let model=null,shown=0;
-  const av=avail();
+  const sc=$('#dscroll',el);let model=null,vis=[],shown=0;
+  function more(upTo){
+    const tb=sc.querySelector('table');if(!tb||shown>=vis.length)return;
+    const end=Math.min(upTo!=null?upTo:shown+CHUNK,vis.length);let h='';
+    for(let i=shown;i<end;i++)h+=nodeHTML(vis[i],model.ord,av,exp,levels);
+    tb.insertAdjacentHTML('beforeend',h);shown=Math.max(shown,end);
+    if(upTo==null&&shown<vis.length&&sc.scrollHeight<=sc.clientHeight+500)more();
+  }
+  function draw(count,scrollTop){
+    shown=0;
+    sc.innerHTML='<table class="g" style="width:'+tableWidth(model.ord.length)+'">'+colgroup(model.ord.length)+headHTML(model.ord,firstHead)+'</table>';
+    more(Math.max(count,CHUNK));
+    if(sc.scrollHeight<=sc.clientHeight+500)more();
+    if(scrollTop!=null)sc.scrollTop=scrollTop;
+  }
   function build(){
-    model=detailModel();shown=0;
-    $('#dc',el).textContent='Showing '+model.list.length+' of '+D.ads.size+' ads';
+    model=reviewModel(levels);vis=flatten(model.roots,exp,[]);
+    $('#dc',el).textContent='Showing '+model.leafCount+' of '+D.ads.size+' ads';
     $('#dbanner',el).innerHTML=model.R.clamped?'<div class="banner">Range limited to the latest '+MAXD+' days.</div>':'';
-    if(!model.list.length){sc.innerHTML='<div class="empty">No ads match.</div>';return;}
-    sc.innerHTML='<table class="g" style="width:'+tableWidth(model.ord.length)+'">'+colgroup(model.ord.length)+headHTML(model.ord,'Ad')+'</table>';
-    more();
+    if(!model.roots.length){sc.innerHTML='<div class="empty">No ads match.</div>';return;}
+    draw(CHUNK,0);
   }
-  function more(){
-    const tb=sc.querySelector('table');if(!tb||shown>=model.list.length)return;
-    const end=Math.min(shown+CHUNK,model.list.length);let h='';
-    for(let i=shown;i<end;i++)h+=blockHTML(model.list[i],model.ord,av);
-    tb.insertAdjacentHTML('beforeend',h);shown=end;
-    if(shown<model.list.length&&sc.scrollHeight<=sc.clientHeight+500)more();
+  function toggle(n){
+    const st=sc.scrollTop,idx=vis.indexOf(n);let ns=shown;
+    if(exp.has(n.pk)){const k=flatten(n.list,exp,[]).length;exp.delete(n.pk);ns=Math.max(idx+1,shown-k);}
+    else{exp.add(n.pk);if(idx<shown)ns=shown+flatten(n.list,exp,[]).length;}
+    vis=flatten(model.roots,exp,[]);draw(ns,st);
+    const b=sc.querySelector('[data-n="'+n.id+'"]');if(b)b.focus({preventScroll:true});
   }
+  function hit(e){const c=e.target.closest('[data-n]');const n=c&&model&&model.byId[+c.dataset.n];if(n&&!n.leaf)toggle(n);}
+  sc.addEventListener('click',hit);
+  sc.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){if(e.target.closest('[data-n]')){e.preventDefault();hit(e);}}});
   sc.addEventListener('scroll',()=>{if(sc.scrollTop+sc.clientHeight>sc.scrollHeight-600)more();});
+  $('#ea',el).addEventListener('click',()=>{if(!model)return;for(const n of model.byId)if(!n.leaf)exp.add(n.pk);vis=flatten(model.roots,exp,[]);if(vis.length)draw(CHUNK,0);});
+  $('#ca',el).addEventListener('click',()=>{if(!model)return;exp.clear();vis=flatten(model.roots,exp,[]);if(vis.length)draw(CHUNK,0);});
   let tm=null;
   $('#dq',el).addEventListener('input',e=>{clearTimeout(tm);tm=setTimeout(()=>{S.search=e.target.value;build();},200);});
-  $('#ds',el).addEventListener('change',e=>{S.sort=e.target.value;savePrefs();build();});
+  $('#ds',el).addEventListener('change',e=>{S.sortBy=e.target.value;savePrefs();build();});
   $('#dh',el).addEventListener('change',e=>{S.hideInactive=e.target.checked;savePrefs();build();});
   build();
-  el._export=()=>{
-    const m=detailModel(),rows=[['Ad','Ad set','Campaign','Metric','Total'].concat(m.ord)];
-    for(const x of m.list)for(const def of DMET)rows.push([x.a.ad,x.a.adset,x.a.campaign,def.l,val(def,x.tot,av)].concat(m.ord.map(d=>val(def,x.a.days[d]||[0,0,0,0,0,0,0,0],av))));
-    return {name:'detailed_review_'+m.R.from+'_to_'+m.R.to+'.csv',rows};
-  };
 }
 
 /* ---------- Data tab ---------- */
@@ -616,12 +694,12 @@ async function handleFile(id,list){
 async function clearFile(id){delete S.files[id];S.errors[id]='';S.warns[id]=[];await IDB.del(id);recompute();render();}
 
 /* ---------- Shell ---------- */
-const TABS=[['dash','Dashboards'],['detail','Detailed Review']].concat(EMB?[]:[['data','Data']]);
+const TABS=[['dash','Dashboard'],['detail','Campaign Review'],['model','Model Review'],['zone','Zone Review']].concat(EMB?[]:[['data','Data Upload']]);
 function renderTabs(){
   $('#tabs').innerHTML=TABS.map(t=>'<button data-tab="'+t[0]+'" class="'+(S.tab===t[0]?'on':'')+'">'+t[1]+'</button>').join('');
 }
 function htmlBtn(){
-  return EMB?'':'<button class="btn" id="rh" title="Download the dashboards and detailed review as one standalone HTML file with the loaded data embedded"'+(Object.keys(S.files).length?'':' disabled')+'>Export HTML</button>';
+  return EMB?'':'<button class="btn" id="rh" title="Download the Dashboard, Campaign Review, Model Review and Zone Review tabs as one standalone HTML file with the loaded data embedded"'+(Object.keys(S.files).length?'':' disabled')+'>Export HTML</button>';
 }
 function renderRangeBar(){
   const bar=$('#rangeBar');
@@ -631,7 +709,7 @@ function renderRangeBar(){
   bar.innerHTML='<select id="rp">'+opts.map(o=>'<option value="'+o[0]+'"'+(S.preset===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
     '<input type="date" id="rf" value="'+R.from+'"><span>to</span><input type="date" id="rt" value="'+R.to+'">'+
     '<label class="chk"><input type="checkbox" id="rn"'+(S.newest?' checked':'')+'> Newest first</label>'+
-    '<button class="btn" id="rx">Export CSV</button>'+htmlBtn();
+    htmlBtn();
 }
 function renderFooter(){
   const f=$('#foot');
@@ -642,7 +720,7 @@ function renderFooter(){
   let t='';
   if(parts.length)t+='Hidden, no matching Meta lead: '+parts.join(' · ')+'.';
   if(st.leads&&st.leads.invalidPhone)t+=(t?' ':'')+'Meta leads with invalid phone: '+nf.format(st.leads.invalidPhone)+'.';
-  f.innerHTML=(snap?esc(snap)+' ':'')+(t?esc(t)+' ':'')+(EMB?'':'<a data-tab="data">Details in Data tab</a>');
+  f.innerHTML=(snap?esc(snap)+' ':'')+(t?esc(t)+' ':'')+(EMB?'':'<a data-tab="data">Details in Data Upload tab</a>');
 }
 function render(){
   if(EMB&&S.tab==='data')S.tab='dash';
@@ -653,7 +731,7 @@ function render(){
     const missing=DEFS.filter(d=>['spend','leads'].includes(d.id)&&!S.files[d.id]);
     const soft=DEFS.filter(d=>['fresh','qual','td'].includes(d.id)&&!S.files[d.id]);
     let banner='';
-    if(missing.length)banner+='<div class="banner">Missing: '+missing.map(m=>m.label).join(', ')+'.'+(EMB?'':' Load it in the Data tab.')+'</div>';
+    if(missing.length)banner+='<div class="banner">Missing: '+missing.map(m=>m.label).join(', ')+'.'+(EMB?'':' Load it in the Data Upload tab.')+'</div>';
     if(S.files.fresh&&!S.files.fresh.hasQ)banner+='<div class="banner">SF Fresh leads has no Quality Type column (or was loaded before this update). Reload it to see Invalid Leads.</div>';
     if(S.files.gen&&!S.files.gen.hasQ)banner+='<div class="banner">SF Generated has no Quality Type column (or was loaded before this update). Reload it to see Lost and Not Connected.</div>';
     if(soft.length&&S.files.leads)banner+='<div class="banner">Not loaded: '+soft.map(m=>m.label).join(', ')+'. Rows that depend on them show n/a.</div>';
@@ -662,20 +740,13 @@ function render(){
     if(S.tab==='dash'){
       page.innerHTML='<div class="tools">'+DASHBOARDS.map(d=>'<button class="pill'+(S.dash===d.id?' on':'')+'" data-dash="'+d.id+'">'+d.title+'</button>').join('')+'</div><div id="dbody"></div>';
       const body=$('#dbody',page);const dd=DASHBOARDS.find(d=>d.id===S.dash)||DASHBOARDS[0];
-      dd.render(body);page._exp=body;
-    }else{renderDetail(page);page._exp=page;}
+      dd.render(body);
+    }else{renderReview(page,S.tab);}
   }
   renderFooter();
 }
 
 /* ---------- Events ---------- */
-function exportCSV(){
-  const page=$('#page');const src=page&&page._exp;if(!src||!src._export)return;
-  const {name,rows}=src._export();
-  const csv=rows.map(r=>r.map(c=>{c=String(c==null?'':c);return /[",\r\n]/.test(c)?'"'+c.replace(/"/g,'""')+'"':c;}).join(',')).join('\r\n');
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF'+csv],{type:'text/csv'}));a.download=name;
-  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
-}
 /* Export a standalone snapshot: the live app code (CSS + script) is copied as-is, so any feature added
    to the dashboard or review page is carried over automatically. Data files are embedded as JSON. */
 function exportHTML(){
@@ -697,7 +768,6 @@ document.addEventListener('click',e=>{
   const t=e.target.closest('[data-tab]');if(t){e.preventDefault();S.tab=t.dataset.tab;render();return;}
   const d=e.target.closest('[data-dash]');if(d){S.dash=d.dataset.dash;render();return;}
   const c=e.target.closest('[data-clear]');if(c){e.preventDefault();clearFile(c.dataset.clear);return;}
-  if(e.target.id==='rx')exportCSV();
   if(e.target.id==='rh')exportHTML();
 });
 document.addEventListener('change',e=>{
@@ -723,7 +793,7 @@ document.addEventListener('drop',e=>{const z=e.target.closest('.drop');if(z){e.p
   recompute();
   if(!EMB&&!S.files.spend&&!S.files.leads)S.tab='data';
   render();
-  window.__app={S,get D(){return D;},compute,parseDT,cleanPhone,parseCSV};
+  window.__app={S,get D(){return D;},compute,recompute,render,parseDT,cleanPhone,parseCSV,modelOf,zoneOf};
 })();
 })();
 </script>
