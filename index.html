@@ -41,6 +41,11 @@ table.g{border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:1
 .g td.tgl{cursor:pointer}
 .g td.tgl:hover .adn,.g td.tgl:focus-visible .adn{color:var(--acc)}
 .g td.tgl:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.sc{display:inline-block;min-width:28px;text-align:center;border-radius:10px;padding:0 6px;margin-right:6px;font-size:11px;font-weight:600;color:#fff;line-height:16px;vertical-align:1px;cursor:help}
+.sc.r{background:#c62828}.sc.a{background:#b26a00}.sc.g{background:#2e7d32}.sc.n{background:#6b7686}
+.why{padding-left:16px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.why.r{color:var(--bad)}.why.a{color:var(--warn)}
+.fl{color:var(--bad);font-weight:600}
 .tg{display:inline-block;width:16px;color:var(--mut);font-size:11px}
 .g tbody.blk .c1{box-shadow:inset 3px 0 0 var(--lv,var(--acc))}
 .g tbody.d0{--lv:var(--acc)}.g tbody.d1{--lv:#0f9d8a}.g tbody.d2{--lv:#c47f00}.g tbody.d3{--lv:#8a5cf6}
@@ -119,9 +124,9 @@ const MAXD=400;               // max date columns rendered
 const CHUNK=20;               // ad blocks rendered per scroll step
 
 /* ---------- State ---------- */
-const S={tab:'dash',dash:'daily',preset:'last30',from:'',to:'',newest:false,search:'',sortBy:'name',hideInactive:true,dmy:true,files:{},errors:{},warns:{},busy:{},idbOk:true};
+const S={tab:'dash',dash:'daily',preset:'last30',from:'',to:'',newest:false,search:'',sortBy:'name',attn:'all',hideInactive:true,dmy:true,files:{},errors:{},warns:{},busy:{},idbOk:true};
 let D=null;
-const PREF_KEYS=['tab','dash','preset','from','to','newest','sortBy','hideInactive','dmy'];
+const PREF_KEYS=['tab','dash','preset','from','to','newest','sortBy','attn','hideInactive','dmy'];
 const PK=EMB?'metaSfDash.embed.prefs.v1.'+EMB.exportedAt:'metaSfDash.prefs.v1';
 function loadPrefs(){
   const apply=p=>{for(const k of PREF_KEYS)if(k in p)S[k]=p[k];};
@@ -454,7 +459,7 @@ function renderDaily(el){
   drawChart($('#chartWrap',el),dates,av);
 }
 
-/* ---------- Review tabs: Campaign / Model / Zone (expandable hierarchy) ---------- */
+/* ---------- Review tabs: Campaign / Model / Zone (expandable hierarchy + scoring) ---------- */
 const DMET=[{l:'Spend (₹)',i:0},{l:'Leads',i:1},{l:'Fresh Leads',i:2},{l:'Invalid Leads',i:5},{l:'Qualified',i:3}];
 // Edit these lists to add or rename models / zones. Anything not recognised is grouped under GENERAL.
 const MODELS=['CARENS','CLAVISEV','SORENTO','SELTOS','SONET','SYROS','SYROSEV','CARNIVAL'];
@@ -484,26 +489,65 @@ const TAB_LEVELS={detail:['campaign','adset','ad'],model:['model','campaign','ad
 const EXP={detail:new Set(),model:new Set(),zone:new Set()};   // expanded node keys per tab (everything starts collapsed)
 const ZERO8=[0,0,0,0,0,0,0,0];
 
-function reviewModel(levels){
-  const R=curRange(),dates=dateList(R.from,R.to),q=S.search.toLowerCase().split(/\s+/).filter(Boolean),leaves=[];
+/* ---------- Scoring settings (tune everything here) ---------- */
+const SCORE={
+  startDate:'2026-12-01',                          // days before this are ignored by scoring (calling started 1 Dec)
+  minSpendPerDay:{ad:100,adset:300,campaign:300},  // average spend per day the item was active; below this it is not scored (grey)
+  minLeads:10,                                     // fewer leads than this in the period: not scored (grey)
+  matureDays:3,                                    // Qualified and Lost/Not Connected only use leads older than this many days
+  zeroLeadSpend:300,                               // spend at or above this with zero leads = Red straight away
+  minPeers:8,                                      // peer group needs this many items, else fall back: model+zone > model > zone > all
+  shrinkK:10,                                      // small samples are pulled toward the peer median (higher = stronger pull)
+  scaleFloor:0.10,                                 // minimum spread used when peers are very similar (fraction of the median)
+  mid:75,perSigma:25,                              // a signal at the peer median scores 75; each spread-unit worse loses 25 points
+  red:45,amber:60,                                 // score below red = Red, below amber = Amber, otherwise Green
+  capSignal:15,                                    // if any one signal scores this low or lower, the total cannot be Green
+  bigWeight:20,capBig:35,                          // ...and the same if a signal worth bigWeight+ points (CPL, Invalid) scores capBig or lower
+  weights:{cpl:30,cpfl:15,fresh:15,inv:20,lnc:10,qual:10}   // Leads+CPL 30 | Fresh 30 | Invalid 20 | Lost+Not connected 10 | Qualified 10
+};
+const SCORED=new Set(['campaign','adset','ad']);
+const pctF=v=>(v*100).toFixed(v<0.1?1:0)+'%',rsF=v=>'₹'+nf.format(v);
+// ok(av): is this signal available with the files loaded; val/rate: how to read it from a node's metrics
+const SIGS=[
+  {k:'cpl',lab:'CPL',dir:'low',fmt:rsF,minScale:5,ok:a=>a[0]&&a[1],val:m=>m.leads>0?m.sp/m.leads:null},
+  {k:'cpfl',lab:'Cost per fresh lead',dir:'low',fmt:rsF,minScale:5,ok:a=>a[0]&&a[2],val:m=>m.fresh>0?m.sp/m.fresh:(m.sp>0?Infinity:null)},
+  {k:'fresh',lab:'Fresh',dir:'high',fmt:pctF,minScale:0.02,ok:a=>a[2],rate:m=>[m.fresh,m.leads]},
+  {k:'inv',lab:'Invalid',dir:'low',fmt:pctF,minScale:0.02,ok:a=>a[5],rate:m=>[m.inv,m.leads]},
+  {k:'lnc',lab:'Lost + not connected',dir:'low',fmt:pctF,minScale:0.02,ok:a=>a[6],rate:m=>[m.lnc,m.mleads]},
+  {k:'qual',lab:'Qualified',dir:'high',fmt:pctF,minScale:0.02,ok:a=>a[3],rate:m=>[m.mqual,m.mleads]}
+];
+const STATUS_NAME={r:'Red',a:'Amber',g:'Green',n:'Not scored'};
+const med=a=>{const s=a.slice().sort((x,y)=>x-y),h=s.length>>1;return s.length%2?s[h]:(s[h-1]+s[h])/2;};
+// Latest date the data can be trusted up to: today (IST), or the last Meta lead date if the files are older.
+function refDate(){
+  const t=EMB?new Date(EMB.exportedAt+330*60000).toISOString().slice(0,10):today();
+  return D&&D.lmax&&D.lmax<t?D.lmax:t;
+}
+
+function makeLeaves(R,q,hide){
+  const leaves=[];
   for(const a of D.ads.values()){
     if(q.length){const hay=(a.ad+' '+a.adset+' '+a.campaign+' '+modelOf(a.ad)+' '+zoneOf(a.adset)).toLowerCase();if(!q.every(t=>hay.includes(t)))continue;}
     const tot=[0,0,0,0,0,0,0,0];
     for(const d in a.days){if(d<R.from||d>R.to)continue;const c=a.days[d];for(let i=0;i<NM;i++)tot[i]+=c[i];}
-    if(S.hideInactive&&!(tot[0]>0||tot[1]>0||tot[2]>0||tot[3]>0))continue;
+    if(hide&&!(tot[0]>0||tot[1]>0||tot[2]>0||tot[3]>0))continue;
     leaves.push({a,tot});
   }
-  // Build the tree: every ad rolls its totals and daily values up into each ancestor.
+  return leaves;
+}
+// Build the tree: every ad rolls its totals and daily values up into each ancestor.
+function buildTree(levels,leaves,R){
   const top={kids:new Map()},byId=[];
   for(const x of leaves){
-    const a=x.a,path=[];let cur=top,pk='';
+    const a=x.a,path=[],mdl=modelOf(a.ad),zn=zoneOf(a.adset),sp=x.tot[0];let cur=top,pk='';
     for(let di=0;di<levels.length;di++){
       const lv=levels[di],leaf=lv==='ad',label=leaf?a.ad:LV[lv].get(a),key=leaf?a.key:nk(label);
       pk+='\u0001'+lv+':'+key;
       let n=cur.kids.get(key);
-      if(!n){n={id:byId.length,pk,lv,label,depth:di,leaf,a:leaf?a:null,kids:new Map(),list:[],tot:[0,0,0,0,0,0,0,0],days:leaf?a.days:{},gen:!leaf&&!!LV[lv].gen&&label===GENERAL};byId.push(n);cur.kids.set(key,n);}
+      if(!n){n={id:byId.length,pk,lv,label,depth:di,leaf,a:leaf?a:null,par:cur===top?null:cur,kids:new Map(),list:[],ms:{},zs:{},tot:[0,0,0,0,0,0,0,0],days:leaf?a.days:{},gen:!leaf&&!!LV[lv].gen&&label===GENERAL};byId.push(n);cur.kids.set(key,n);}
       path.push(n);cur=n;
     }
+    for(const n of path){n.ms[mdl]=(n.ms[mdl]||0)+sp;n.zs[zn]=(n.zs[zn]||0)+sp;}
     const inner=path.filter(n=>!n.leaf);
     path[path.length-1].tot=x.tot;
     for(const n of inner)for(let i=0;i<NM;i++)n.tot[i]+=x.tot[i];
@@ -512,10 +556,127 @@ function reviewModel(levels){
       for(const n of inner){const g=n.days[d]||(n.days[d]=[0,0,0,0,0,0,0,0]);for(let i=0;i<NM;i++)g[i]+=c[i];}
     }
   }
-  // Sort siblings at every level with the chosen sort. GENERAL is always last in the Model and Zone tabs.
+  return {top,byId};
+}
+
+/* ---------- Scoring engine ---------- */
+// Each campaign / ad set / ad is compared with its peers at the same level (same model and zone first). Every signal is turned into
+// 0-100 using the peer median and the peers' own spread, then the signals are combined with the weights above.
+function scoreTree(byId,R,av,ref){
+  const from=SCORE.startDate>R.from?SCORE.startDate:R.from,to=R.to,cutoff=addDays(ref,-SCORE.matureDays);
+  const map=new Map(),elig={campaign:[],adset:[],ad:[]};
+  const dom=o=>{let b=GENERAL,bv=-1;for(const k in o)if(o[k]>bv){bv=o[k];b=k;}return b;};
+  const grey=(e,why)=>{e.status='n';e.score=null;e.why=[];e.tip='Not scored: '+why;};
+  for(const n of byId)map.set(n.pk,{status:'',score:null,why:[],tip:'',r:0,a:0,risk:0,wasted:0});
+  for(const n of byId){
+    if(!SCORED.has(n.lv))continue;
+    const e=map.get(n.pk),m={sp:0,leads:0,fresh:0,inv:0,mleads:0,mqual:0,lnc:0,act:0};
+    if(from<=to)for(const d in n.days){
+      if(d<from||d>to)continue;const c=n.days[d];
+      m.sp+=c[0];if(c[0]>0)m.act++;m.leads+=c[1];m.fresh+=c[2];m.inv+=c[5];
+      if(d<=cutoff){m.mleads+=c[1];m.mqual+=c[3];m.lnc+=c[6]+c[7];}
+    }
+    n.m=m;n.mdl=dom(n.ms);n.zn=dom(n.zs);
+    const lim=SCORE.minSpendPerDay[n.lv],avg=m.act?m.sp/m.act:0;
+    if(m.sp>=SCORE.zeroLeadSpend&&m.leads===0){
+      e.status='r';e.score=0;e.why=['₹'+nf.format(m.sp)+' spent, 0 leads'];e.wasted=m.sp;
+      e.tip='Score 0 (Red): ₹'+nf.format(m.sp)+' spent with no leads in the scoring period.';
+    }
+    else if(m.sp<=0)grey(e,'no spend in the scoring period ('+dlabel(from)+' to '+dlabel(to)+').');
+    else if(avg<lim)grey(e,'average spend ₹'+nf.format(avg)+' per active day, minimum is ₹'+lim+'.');
+    else if(m.leads<SCORE.minLeads)grey(e,'only '+m.leads+' leads, minimum is '+SCORE.minLeads+'.');
+    else elig[n.lv].push(n);
+  }
+  const sigs=SIGS.filter(s=>s.ok(av));
+  for(const L of ['campaign','adset','ad']){
+    const E=elig[L];if(!E.length)continue;
+    const G={},raw=new Map(),memo=new Map();
+    const add=(mp,k,v)=>{let a=mp.get(k);if(!a){a=[];mp.set(k,a);}a.push(v);};
+    for(const s of sigs)G[s.k]={mz:new Map(),m:new Map(),z:new Map(),all:new Map()};
+    for(const n of E){
+      const r={};
+      for(const s of sigs){
+        let v=null;
+        if(s.rate){const q=s.rate(n.m);if(q[1]>=SCORE.minLeads)v=q[0]/q[1];}else v=s.val(n.m);
+        if(v==null)continue;
+        r[s.k]=v;if(!isFinite(v))continue;
+        add(G[s.k].mz,n.mdl+'|'+n.zn,v);add(G[s.k].m,n.mdl,v);add(G[s.k].z,n.zn,v);add(G[s.k].all,'all',v);
+      }
+      raw.set(n,r);
+    }
+    const stat=(s,t,k)=>{
+      const id=s.k+'|'+t+'|'+k;let o=memo.get(id);
+      if(!o){const arr=G[s.k][t].get(k),md=med(arr),mad=med(arr.map(v=>Math.abs(v-md)));
+        o={md,n:arr.length,sc:Math.max(1.4826*mad,SCORE.scaleFloor*Math.abs(md),s.minScale)};memo.set(id,o);}
+      return o;
+    };
+    const bench=(s,n)=>{
+      const tries=[];
+      if(n.mdl!==GENERAL&&n.zn!==GENERAL)tries.push(['mz',n.mdl+'|'+n.zn,n.mdl+' / '+n.zn]);
+      if(n.mdl!==GENERAL)tries.push(['m',n.mdl,n.mdl]);
+      if(n.zn!==GENERAL)tries.push(['z',n.zn,n.zn]);
+      tries.push(['all','all','all '+LV[L].p]);
+      for(const t of tries){const arr=G[s.k][t[0]].get(t[1]);if(arr&&arr.length>=SCORE.minPeers)return Object.assign({lab:t[2]},stat(s,t[0],t[1]));}
+      const arr=G[s.k].all.get('all');
+      return arr&&arr.length>=3?Object.assign({lab:'all '+LV[L].p+' (few peers)'},stat(s,'all','all')):null;
+    };
+    for(const n of E){
+      const e=map.get(n.pk),r=raw.get(n),lines=[],parts=[];let sw=0,ss=0,low=false,medCpl=null,grp='',peers=0;
+      for(const s of sigs){
+        const v=r[s.k];if(v==null)continue;
+        const b=bench(s,n);if(!b)continue;
+        let val=v;
+        if(s.rate){const q=s.rate(n.m);val=(q[0]+SCORE.shrinkK*b.md)/(q[1]+SCORE.shrinkK);}   // small samples lean toward the peer median
+        let sc=0;
+        if(isFinite(val)){const zb=s.dir==='low'?(val-b.md)/b.sc:(b.md-val)/b.sc;sc=Math.max(0,Math.min(100,SCORE.mid-SCORE.perSigma*zb));}
+        const w=SCORE.weights[s.k];sw+=w;ss+=w*sc;if(sc<=SCORE.capSignal||(w>=SCORE.bigWeight&&sc<=SCORE.capBig))low=true;
+        const shown=isFinite(v)?s.fmt(v):'none';
+        lines.push(s.lab+': '+shown+' (peers '+s.fmt(b.md)+') = '+Math.round(sc)+'  [weight '+w+']');
+        if(sc<50)parts.push({d:w*(SCORE.mid-sc),t:s.lab+' '+shown+' vs '+s.fmt(b.md)});
+        if(s.k==='cpl'||!grp){if(s.k==='cpl')medCpl=b.md;grp=b.lab;peers=b.n;}
+      }
+      if(!sw){grey(e,'no peer group to compare with.');continue;}
+      let score=ss/sw;if(low)score=Math.min(score,SCORE.amber-1);
+      score=Math.max(0,Math.round(score));
+      e.score=score;e.status=score<SCORE.red?'r':score<SCORE.amber?'a':'g';
+      parts.sort((x,y)=>y.d-x.d);e.why=parts.slice(0,2).map(p=>p.t);
+      e.wasted=medCpl!=null?Math.max(0,n.m.sp-n.m.leads*medCpl):0;
+      e.tip='Score '+score+' ('+STATUS_NAME[e.status]+')\nPeers: '+grp+' ('+peers+' '+LV[L].p+')\n'+dlabel(from)+' to '+dlabel(to)+' · spend ₹'+nf.format(n.m.sp)+', '+n.m.leads+' leads\n'+lines.join('\n')+(low?'\nA key signal is very poor, so the score cannot be Green.':'');
+    }
+  }
+  // Roll Red / Amber ads up to their ad sets, campaigns, models and zones. "Spend at risk" = spend above what the same leads would cost at the peer median CPL.
+  const sum={ads:0,scored:0,r:0,a:0,g:0,n:0,rSpend:0,spend:0,from,to,cutoff};
+  for(const n of byId){
+    if(n.lv!=='ad')continue;
+    const e=map.get(n.pk);sum.ads++;
+    if(e.status==='n'||!e.status){sum.n++;continue;}
+    sum.scored++;sum[e.status]++;sum.spend+=n.m.sp;
+    if(e.status==='r'||e.status==='a'){
+      e.risk=e.wasted;
+      if(e.status==='r')sum.rSpend+=n.m.sp;
+      for(let p=n.par;p;p=p.par){const pe=map.get(p.pk);if(e.status==='r')pe.r++;else pe.a++;pe.risk+=e.risk;}
+    }
+  }
+  return {on:true,map,sum};
+}
+// Scores are computed on the full, unfiltered data for the chosen date range, so searching or hiding items never changes a score.
+function getScores(tab,levels,R){
+  const av=avail();
+  if(!(av[0]&&av[1]))return {on:false,map:new Map(),sum:null};
+  const ref=refDate(),key=tab+'|'+R.from+'|'+R.to+'|'+ref,cache=D._sc||(D._sc={});
+  if(!cache[key])cache[key]=scoreTree(buildTree(levels,makeLeaves(R,[],true),R).byId,R,av,ref);
+  return cache[key];
+}
+
+function reviewModel(tab){
+  const levels=TAB_LEVELS[tab],R=curRange(),dates=dateList(R.from,R.to),q=S.search.toLowerCase().split(/\s+/).filter(Boolean);
+  const leaves=makeLeaves(R,q,S.hideInactive),T=buildTree(levels,leaves,R),top=T.top,SC=getScores(tab,levels,R),sm=SC.map;
+  // Sort siblings at every level. GENERAL is always last in the Model and Zone tabs.
   const cpl=n=>n.tot[1]>0&&n.tot[0]>0?n.tot[0]/n.tot[1]:Infinity;
   const cpq=n=>n.tot[3]>0&&n.tot[0]>0?n.tot[0]/n.tot[3]:Infinity;
-  const sorts={spend:(x,y)=>y.tot[0]-x.tot[0],leads:(x,y)=>y.tot[1]-x.tot[1],qual:(x,y)=>y.tot[3]-x.tot[3],cpl:(x,y)=>cpl(x)-cpl(y),cpq:(x,y)=>cpq(x)-cpq(y),name:()=>0};
+  const scv=n=>{const e=sm.get(n.pk);return e&&e.score!=null?e.score:1e6;};
+  const rsk=n=>{const e=sm.get(n.pk);return e?e.risk:0;};
+  const sorts={spend:(x,y)=>y.tot[0]-x.tot[0],leads:(x,y)=>y.tot[1]-x.tot[1],qual:(x,y)=>y.tot[3]-x.tot[3],cpl:(x,y)=>cpl(x)-cpl(y),cpq:(x,y)=>cpq(x)-cpq(y),score:(x,y)=>scv(x)-scv(y),risk:(x,y)=>rsk(y)-rsk(x),name:()=>0};
   const fn=sorts[S.sortBy]||sorts.name,lab=n=>n.label;
   const cmp=(x,y)=>{
     if(x.gen!==y.gen)return x.gen?1:-1;
@@ -524,22 +685,47 @@ function reviewModel(levels){
   };
   const finish=p=>{p.list=Array.from(p.kids.values()).sort(cmp);for(const n of p.list)if(!n.leaf)finish(n);};
   finish(top);
-  return {R,ord:S.newest?dates.slice().reverse():dates,roots:top.list,byId,leafCount:leaves.length};
+  // Needs-attention filter: keep Red / Amber ads and the path to them (display only; scores and totals are unaffected).
+  const keep=!SC.on?null:S.attn==='r'?['r']:S.attn==='ra'?['r','a']:null;
+  let kept=leaves.length;const autoPks=[];
+  if(keep){
+    kept=0;
+    const prune=list=>{
+      const out=[];
+      for(const n of list){
+        const st=(sm.get(n.pk)||{}).status;
+        if(n.leaf){if(keep.includes(st)){out.push(n);kept++;}continue;}
+        const kids=prune(n.list);
+        if(kids.length){n.view=kids;autoPks.push(n.pk);out.push(n);}
+        else if(SCORED.has(n.lv)&&keep.includes(st))out.push(n);   // flagged on its own totals: show all its children
+      }
+      return out;
+    };
+    top.list=prune(top.list);
+  }
+  return {R,ord:S.newest?dates.slice().reverse():dates,roots:top.list,byId:T.byId,leafCount:kept,autoPks,SC,filtered:!!keep};
 }
+const kidsOf=n=>n.view||n.list;
 function flatten(list,exp,out){
-  for(const n of list){out.push(n);if(!n.leaf&&exp.has(n.pk))flatten(n.list,exp,out);}
+  for(const n of list){out.push(n);if(!n.leaf&&exp.has(n.pk))flatten(kidsOf(n),exp,out);}
   return out;
 }
-function nodeHTML(n,ord,av,exp,levels){
+function nodeHTML(n,ord,av,exp,levels,sm){
   const t=n.tot,pad=n.depth*16,open=!n.leaf&&exp.has(n.pk);
   const cpl=t[1]>0&&t[0]>0?'₹'+nf.format(t[0]/t[1]):'–',cpq=t[3]>0&&t[0]>0?'₹'+nf.format(t[0]/t[3]):'–';
   let meta=LV[n.lv].n;
-  if(!n.leaf){const nl=levels[n.depth+1],c=n.list.length;meta+=' · '+c+' '+(c===1?LV[nl].n.toLowerCase():LV[nl].p);}
+  if(!n.leaf){const nl=levels[n.depth+1],c=n.list.length,part=n.view&&n.view.length<c?n.view.length+' of ':'';meta+=' · '+part+c+' '+(c===1?LV[nl].n.toLowerCase():LV[nl].p);}
   const title=n.leaf?[n.a.ad,n.a.adset,n.a.campaign].filter(Boolean).join(' | '):n.label;
+  const e=sm&&sm.get(n.pk);let pill='',why='',fl='';
+  if(e&&e.status){
+    pill='<span class="sc '+e.status+'" title="'+esc(e.tip)+'">'+(e.score==null?'–':e.score)+'</span>';
+    if((e.status==='r'||e.status==='a')&&e.why.length)why='<div class="why '+e.status+'">'+esc(e.why.join(' · '))+'</div>';
+  }
+  if(e&&!n.leaf&&(e.r||e.a))fl=' · <span class="fl">'+(e.r?e.r+' red':'')+(e.r&&e.a?', ':'')+(e.a?e.a+' amber':'')+(e.r+e.a===1?' ad':' ads')+'</span>';
   let h='<tbody class="blk d'+Math.min(n.depth,3)+'"><tr class="nh"><td class="c1'+(n.leaf?'':' tgl')+'" colspan="2" style="padding-left:'+(8+pad)+'px"'+
     (n.leaf?'':' data-n="'+n.id+'" tabindex="0" role="button" aria-expanded="'+open+'"')+'>'+
-    '<div class="adn" title="'+esc(title)+'"><span class="tg">'+(n.leaf?'':open?'▾':'▸')+'</span>'+esc(n.label)+'</div>'+
-    '<div class="sum" style="padding-left:16px">'+meta+' · CPL <b>'+cpl+'</b> · CPQL <b>'+cpq+'</b></div></td><td colspan="'+ord.length+'"></td></tr>';
+    '<div class="adn" title="'+esc(title)+'"><span class="tg">'+(n.leaf?'':open?'▾':'▸')+'</span>'+pill+esc(n.label)+'</div>'+
+    '<div class="sum" style="padding-left:16px">'+meta+' · CPL <b>'+cpl+'</b> · CPQL <b>'+cpq+'</b>'+fl+'</div>'+why+'</td><td colspan="'+ord.length+'"></td></tr>';
   for(const def of DMET){
     h+='<tr><td class="c1" style="padding-left:'+(24+pad)+'px">'+def.l+'</td>'+cellHTML('c2',val(def,t,av))+
        ord.map(d=>cellHTML('',val(def,n.days[d]||ZERO8,av))).join('')+'</tr>';
@@ -548,18 +734,20 @@ function nodeHTML(n,ord,av,exp,levels){
 }
 function renderReview(el,tab){
   if(!D||!D.ads.size){el.innerHTML='<div class="empty">No data yet. Open the Data Upload tab and load Meta Spend and Meta Leads.</div>';return;}
-  const levels=TAB_LEVELS[tab],exp=EXP[tab],av=avail(),firstHead=levels.map(l=>LV[l].n).join(' › ');
+  const levels=TAB_LEVELS[tab],exp=EXP[tab],av=avail(),firstHead=levels.map(l=>LV[l].n).join(' › '),scOn=!!(av[0]&&av[1]);
+  const sortOpts=[['name','Sort: Name (A to Z)']].concat(scOn?[['score','Sort: Score (worst first)'],['risk','Sort: Spend at risk (high to low)']]:[]).concat([['spend','Sort: Spend (high to low)'],['leads','Sort: Leads (high to low)'],['qual','Sort: Qualified (high to low)'],['cpl','Sort: Cost per Lead (low to high)'],['cpq','Sort: Cost per Qualified (low to high)']]);
   el.innerHTML='<div class="tools">'+
     '<input type="search" id="dq" placeholder="Search ad, ad set, campaign, model or zone" value="'+esc(S.search)+'">'+
-    '<select id="ds">'+[['name','Sort: Name (A to Z)'],['spend','Sort: Spend (high to low)'],['leads','Sort: Leads (high to low)'],['qual','Sort: Qualified (high to low)'],['cpl','Sort: Cost per Lead (low to high)'],['cpq','Sort: Cost per Qualified (low to high)']].map(o=>'<option value="'+o[0]+'"'+(S.sortBy===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
+    '<select id="ds">'+sortOpts.map(o=>'<option value="'+o[0]+'"'+(S.sortBy===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
+    (scOn?'<select id="df" title="Show only ads that need attention">'+[['all','Show: All ads'],['ra','Show: Red + Amber (needs attention)'],['r','Show: Red only']].map(o=>'<option value="'+o[0]+'"'+(S.attn===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>':'')+
     '<label class="chk"><input type="checkbox" id="dh"'+(S.hideInactive?' checked':'')+'> Hide ads with no activity in range</label>'+
     '<button class="btn" id="ea">Expand all</button><button class="btn" id="ca">Collapse all</button>'+
-    '<span class="note" id="dc" style="margin:0"></span></div><div id="dbanner"></div><div class="scroller" id="dscroll"></div>';
+    '<span class="note" id="dc" style="margin:0"></span></div><div class="note" id="dsum" style="margin:0 0 8px"></div><div id="dbanner"></div><div class="scroller" id="dscroll"></div>';
   const sc=$('#dscroll',el);let model=null,vis=[],shown=0;
   function more(upTo){
     const tb=sc.querySelector('table');if(!tb||shown>=vis.length)return;
     const end=Math.min(upTo!=null?upTo:shown+CHUNK,vis.length);let h='';
-    for(let i=shown;i<end;i++)h+=nodeHTML(vis[i],model.ord,av,exp,levels);
+    for(let i=shown;i<end;i++)h+=nodeHTML(vis[i],model.ord,av,exp,levels,model.SC.map);
     tb.insertAdjacentHTML('beforeend',h);shown=Math.max(shown,end);
     if(upTo==null&&shown<vis.length&&sc.scrollHeight<=sc.clientHeight+500)more();
   }
@@ -570,17 +758,27 @@ function renderReview(el,tab){
     if(sc.scrollHeight<=sc.clientHeight+500)more();
     if(scrollTop!=null)sc.scrollTop=scrollTop;
   }
-  function build(){
-    model=reviewModel(levels);vis=flatten(model.roots,exp,[]);
-    $('#dc',el).textContent='Showing '+model.leafCount+' of '+D.ads.size+' ads';
+  function summary(){
+    const s=model.SC.sum;if(!s){return '';}
+    if(s.from>s.to)return 'Scoring period is empty: data before '+dlabel(SCORE.startDate)+' is ignored by scores.';
+    const p=s.spend>0?Math.round(100*s.rSpend/s.spend):0;
+    return 'Scores use '+dlabel(s.from)+' to '+dlabel(s.to)+' (Qualified and Lost / Not Connected only up to '+dlabel(s.cutoff)+'). Ads scored: '+nf.format(s.scored)+' of '+nf.format(s.ads)+
+      ' · <b style="color:var(--bad)">Red '+nf.format(s.r)+'</b> (₹'+nf.format(s.rSpend)+', '+p+'% of scored spend) · <b style="color:var(--warn)">Amber '+nf.format(s.a)+'</b> · Green '+nf.format(s.g)+' · Not scored '+nf.format(s.n)+'. Hover a score for details.';
+  }
+  function build(auto){
+    model=reviewModel(tab);
+    if(auto)for(const pk of model.autoPks)exp.add(pk);
+    vis=flatten(model.roots,exp,[]);
+    $('#dc',el).textContent=model.filtered?'Showing '+model.leafCount+' flagged ads (of '+D.ads.size+')':'Showing '+model.leafCount+' of '+D.ads.size+' ads';
+    $('#dsum',el).innerHTML=summary();
     $('#dbanner',el).innerHTML=model.R.clamped?'<div class="banner">Range limited to the latest '+MAXD+' days.</div>':'';
-    if(!model.roots.length){sc.innerHTML='<div class="empty">No ads match.</div>';return;}
+    if(!model.roots.length){sc.innerHTML='<div class="empty">'+(model.filtered?'No Red or Amber ads in this range.':'No ads match.')+'</div>';return;}
     draw(CHUNK,0);
   }
   function toggle(n){
     const st=sc.scrollTop,idx=vis.indexOf(n);let ns=shown;
-    if(exp.has(n.pk)){const k=flatten(n.list,exp,[]).length;exp.delete(n.pk);ns=Math.max(idx+1,shown-k);}
-    else{exp.add(n.pk);if(idx<shown)ns=shown+flatten(n.list,exp,[]).length;}
+    if(exp.has(n.pk)){const k=flatten(kidsOf(n),exp,[]).length;exp.delete(n.pk);ns=Math.max(idx+1,shown-k);}
+    else{exp.add(n.pk);if(idx<shown)ns=shown+flatten(kidsOf(n),exp,[]).length;}
     vis=flatten(model.roots,exp,[]);draw(ns,st);
     const b=sc.querySelector('[data-n="'+n.id+'"]');if(b)b.focus({preventScroll:true});
   }
@@ -594,7 +792,8 @@ function renderReview(el,tab){
   $('#dq',el).addEventListener('input',e=>{clearTimeout(tm);tm=setTimeout(()=>{S.search=e.target.value;build();},200);});
   $('#ds',el).addEventListener('change',e=>{S.sortBy=e.target.value;savePrefs();build();});
   $('#dh',el).addEventListener('change',e=>{S.hideInactive=e.target.checked;savePrefs();build();});
-  build();
+  if(scOn)$('#df',el).addEventListener('change',e=>{S.attn=e.target.value;savePrefs();exp.clear();build(true);});
+  build(exp.size===0);
 }
 
 /* ---------- Data tab ---------- */
@@ -793,7 +992,7 @@ document.addEventListener('drop',e=>{const z=e.target.closest('.drop');if(z){e.p
   recompute();
   if(!EMB&&!S.files.spend&&!S.files.leads)S.tab='data';
   render();
-  window.__app={S,get D(){return D;},compute,recompute,render,parseDT,cleanPhone,parseCSV,modelOf,zoneOf};
+  window.__app={S,get D(){return D;},compute,recompute,render,parseDT,cleanPhone,parseCSV,modelOf,zoneOf,SCORE,getScores,TAB_LEVELS,curRange};
 })();
 })();
 </script>
