@@ -42,9 +42,10 @@ table.g{border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:1
 .g td.tgl:hover .adn,.g td.tgl:focus-visible .adn{color:var(--acc)}
 .g td.tgl:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 .sc{display:inline-block;min-width:28px;text-align:center;border-radius:10px;padding:0 6px;margin-right:6px;font-size:11px;font-weight:600;color:#fff;line-height:16px;vertical-align:1px;cursor:help}
+.sc.x{background:#000;box-shadow:0 0 0 1px #8a94a3}
 .sc.r{background:#c62828}.sc.a{background:#b26a00}.sc.g{background:#2e7d32}.sc.n{background:#6b7686}
 .why,.fl{padding-left:16px;font-size:11px;white-space:normal;line-height:1.3}
-.why.r{color:var(--bad)}.why.a{color:var(--warn)}
+.why.x{color:var(--mut)}.why.r{color:var(--bad)}.why.a{color:var(--warn)}
 .fl{color:var(--bad);font-weight:600}
 .tg{display:inline-block;width:16px;color:var(--mut);font-size:11px}
 .g tbody.blk .c1{box-shadow:inset 3px 0 0 var(--lv,var(--acc))}
@@ -496,6 +497,7 @@ const SCORE={
   minLeads:10,                                     // fewer leads than this in the period: not scored (grey)
   matureDays:3,                                    // Qualified and Lost/Not Connected only use leads older than this many days
   zeroLeadSpend:300,                               // spend at or above this with zero leads = Red straight away
+  stopDays:3,                                      // no spend in the last this-many days (up to the latest spend date in the data) = Stopped (black)
   minPeers:8,                                      // peer group needs this many items, else fall back: model+zone > model > zone > all
   shrinkK:10,                                      // small samples are pulled toward the peer median (higher = stronger pull)
   scaleFloor:0.10,                                 // minimum spread used when peers are very similar (fraction of the median)
@@ -519,6 +521,12 @@ const SIGS=[
 const STATUS_NAME={r:'Red',a:'Amber',g:'Green',n:'Not scored'};
 const med=a=>{const s=a.slice().sort((x,y)=>x-y),h=s.length>>1;return s.length%2?s[h]:(s[h-1]+s[h])/2;};
 // Latest date the data can be trusted up to: today (IST), or the last Meta lead date if the files are older.
+// Latest day that has any spend in the loaded data; "last 3 days" for Stopped is counted back from here.
+function spendEnd(){
+  if(D._se!==undefined)return D._se;
+  let m=null;for(const d in D.G)if(D.G[d][0]>0&&(m===null||d>m))m=d;
+  return D._se=m;
+}
 function refDate(){
   const t=EMB?new Date(EMB.exportedAt+330*60000).toISOString().slice(0,10):today();
   return D&&D.lmax&&D.lmax<t?D.lmax:t;
@@ -567,7 +575,7 @@ function scoreTree(byId,R,av,ref){
   const map=new Map(),elig={campaign:[],adset:[],ad:[]};
   const dom=o=>{let b=GENERAL,bv=-1;for(const k in o)if(o[k]>bv){bv=o[k];b=k;}return b;};
   const grey=(e,why)=>{e.status='n';e.score=null;e.why=[];e.tip='Not scored: '+why;};
-  for(const n of byId)map.set(n.pk,{status:'',score:null,why:[],tip:'',r:0,a:0,risk:0,wasted:0});
+  for(const n of byId)map.set(n.pk,{status:'',score:null,why:[],tip:'',r:0,a:0,risk:0,wasted:0,tot:0,stp:0,last:null,stopped:false});
   for(const n of byId){
     if(!SCORED.has(n.lv))continue;
     const e=map.get(n.pk),m={sp:0,leads:0,fresh:0,inv:0,mleads:0,mqual:0,lnc:0,act:0};
@@ -644,11 +652,24 @@ function scoreTree(byId,R,av,ref){
       e.tip='Score '+score+' ('+STATUS_NAME[e.status]+')\nPeers: '+grp+' ('+peers+' '+LV[L].p+')\n'+dlabel(from)+' to '+dlabel(to)+' · spend ₹'+nf.format(n.m.sp)+', '+n.m.leads+' leads\n'+lines.join('\n')+(low?'\nA key signal is very poor, so the score cannot be Green.':'');
     }
   }
+  // Stopped: no spend in the last stopDays days. An ad set or campaign is Stopped when every ad under it is.
+  const se=spendEnd(),sFrom=se?addDays(se,-(SCORE.stopDays-1)):null;
+  if(se){
+    for(const n of byId){
+      if(n.lv!=='ad')continue;
+      let last=null,recent=0;
+      for(const d in n.a.days){const sp=n.a.days[d][0];if(sp>0){if(last===null||d>last)last=d;if(d>=sFrom)recent+=sp;}}
+      const stopped=last!==null&&recent===0;
+      for(let p=n;p;p=p.par){const pe=map.get(p.pk);pe.tot++;if(stopped)pe.stp++;if(last!==null&&(pe.last===null||last>pe.last))pe.last=last;}
+    }
+    for(const n of byId){const e=map.get(n.pk);e.stopped=SCORED.has(n.lv)&&e.tot>0&&e.stp===e.tot;}
+  }
   // Roll Red / Amber ads up to their ad sets, campaigns, models and zones. "Spend at risk" = spend above what the same leads would cost at the peer median CPL.
-  const sum={ads:0,scored:0,r:0,a:0,g:0,n:0,rSpend:0,spend:0,from,to,cutoff};
+  const sum={ads:0,scored:0,r:0,a:0,g:0,n:0,x:0,rSpend:0,spend:0,from,to,cutoff,se};
   for(const n of byId){
     if(n.lv!=='ad')continue;
     const e=map.get(n.pk);sum.ads++;
+    if(e.stopped){sum.x++;continue;}   // stopped ads are left out of Red / Amber: nothing to switch off
     if(e.status==='n'||!e.status){sum.n++;continue;}
     sum.scored++;sum[e.status]++;sum.spend+=n.m.sp;
     if(e.status==='r'||e.status==='a'){
@@ -674,7 +695,7 @@ function reviewModel(tab){
   // Sort siblings at every level. GENERAL is always last in the Model and Zone tabs.
   const cpl=n=>n.tot[1]>0&&n.tot[0]>0?n.tot[0]/n.tot[1]:Infinity;
   const cpq=n=>n.tot[3]>0&&n.tot[0]>0?n.tot[0]/n.tot[3]:Infinity;
-  const scv=n=>{const e=sm.get(n.pk);return e&&e.score!=null?e.score:1e6;};
+  const scv=n=>{const e=sm.get(n.pk);return e&&e.score!=null&&!e.stopped?e.score:1e6;};
   const rsk=n=>{const e=sm.get(n.pk);return e?e.risk:0;};
   const sorts={spend:(x,y)=>y.tot[0]-x.tot[0],leads:(x,y)=>y.tot[1]-x.tot[1],qual:(x,y)=>y.tot[3]-x.tot[3],cpl:(x,y)=>cpl(x)-cpl(y),cpq:(x,y)=>cpq(x)-cpq(y),score:(x,y)=>scv(x)-scv(y),risk:(x,y)=>rsk(y)-rsk(x),name:()=>0};
   const fn=sorts[S.sortBy]||sorts.name,lab=n=>n.label;
@@ -686,14 +707,14 @@ function reviewModel(tab){
   const finish=p=>{p.list=Array.from(p.kids.values()).sort(cmp);for(const n of p.list)if(!n.leaf)finish(n);};
   finish(top);
   // Needs-attention filter: keep Red / Amber ads and the path to them (display only; scores and totals are unaffected).
-  const keep=!SC.on?null:S.attn==='r'?['r']:S.attn==='ra'?['r','a']:null;
+  const keep=!SC.on?null:S.attn==='r'?['r']:S.attn==='ra'?['r','a']:S.attn==='x'?['x']:null;
   let kept=leaves.length;const autoPks=[];
   if(keep){
     kept=0;
     const prune=list=>{
       const out=[];
       for(const n of list){
-        const st=(sm.get(n.pk)||{}).status;
+        const se2=sm.get(n.pk)||{},st=se2.stopped?'x':se2.status;
         if(n.leaf){if(keep.includes(st)){out.push(n);kept++;}continue;}
         const kids=prune(n.list);
         if(kids.length){n.view=kids;autoPks.push(n.pk);out.push(n);}
@@ -717,7 +738,10 @@ function nodeHTML(n,ord,av,exp,levels,sm){
   if(!n.leaf){const nl=levels[n.depth+1],c=n.list.length,part=n.view&&n.view.length<c?n.view.length+' of ':'';meta+=' · '+part+c+' '+(c===1?LV[nl].n.toLowerCase():LV[nl].p);}
   const title=n.leaf?[n.a.ad,n.a.adset,n.a.campaign].filter(Boolean).join(' | '):n.label;
   const e=sm&&sm.get(n.pk);let pill='',why='',fl='';
-  if(e&&e.status){
+  if(e&&e.stopped){
+    pill='<span class="sc x" title="'+esc('Stopped: no spend in the last '+SCORE.stopDays+' days. Last spend '+dlabel(e.last)+'.'+(e.tip?'\n'+e.tip.replace(/^Score/,'Last score'):''))+'">Stopped</span>';
+    why='<div class="why x">Last spend '+dlabel(e.last)+'</div>';
+  }else if(e&&e.status){
     pill='<span class="sc '+e.status+'" title="'+esc(e.tip)+'">'+(e.score==null?'–':e.score)+'</span>';
     if((e.status==='r'||e.status==='a')&&e.why.length)why='<div class="why '+e.status+'">'+esc(e.why.join(' · '))+'</div>';
   }
@@ -739,7 +763,7 @@ function renderReview(el,tab){
   el.innerHTML='<div class="tools">'+
     '<input type="search" id="dq" placeholder="Search ad, ad set, campaign, model or zone" value="'+esc(S.search)+'">'+
     '<select id="ds">'+sortOpts.map(o=>'<option value="'+o[0]+'"'+(S.sortBy===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
-    (scOn?'<select id="df" title="Show only ads that need attention">'+[['all','Show: All ads'],['ra','Show: Red + Amber (needs attention)'],['r','Show: Red only']].map(o=>'<option value="'+o[0]+'"'+(S.attn===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>':'')+
+    (scOn?'<select id="df" title="Show only ads that need attention">'+[['all','Show: All ads'],['ra','Show: Red + Amber (needs attention)'],['r','Show: Red only'],['x','Show: Stopped only']].map(o=>'<option value="'+o[0]+'"'+(S.attn===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>':'')+
     '<label class="chk"><input type="checkbox" id="dh"'+(S.hideInactive?' checked':'')+'> Hide ads with no activity in range</label>'+
     '<button class="btn" id="ea">Expand all</button><button class="btn" id="ca">Collapse all</button>'+
     '<span class="note" id="dc" style="margin:0"></span></div><div class="note" id="dsum" style="margin:0 0 8px"></div><div id="dbanner"></div><div class="scroller" id="dscroll"></div>';
@@ -763,7 +787,7 @@ function renderReview(el,tab){
     if(s.from>s.to)return 'Scoring period is empty: data before '+dlabel(SCORE.startDate)+' is ignored by scores.';
     const p=s.spend>0?Math.round(100*s.rSpend/s.spend):0;
     return 'Scores use '+dlabel(s.from)+' to '+dlabel(s.to)+' (Qualified and Lost / Not Connected only up to '+dlabel(s.cutoff)+'). Ads scored: '+nf.format(s.scored)+' of '+nf.format(s.ads)+
-      ' · <b style="color:var(--bad)">Red '+nf.format(s.r)+'</b> (₹'+nf.format(s.rSpend)+', '+p+'% of scored spend) · <b style="color:var(--warn)">Amber '+nf.format(s.a)+'</b> · Green '+nf.format(s.g)+' · Not scored '+nf.format(s.n)+'. Hover a score for details.';
+      ' · <b style="color:var(--bad)">Red '+nf.format(s.r)+'</b> (₹'+nf.format(s.rSpend)+', '+p+'% of scored spend) · <b style="color:var(--warn)">Amber '+nf.format(s.a)+'</b> · Green '+nf.format(s.g)+' · Not scored '+nf.format(s.n)+' · <b>Stopped '+nf.format(s.x)+'</b> (no spend in the last '+SCORE.stopDays+' days up to '+(s.se?dlabel(s.se):'-')+'; left out of Red and Amber). Hover a score for details.';
   }
   function build(auto){
     model=reviewModel(tab);
@@ -772,7 +796,7 @@ function renderReview(el,tab){
     $('#dc',el).textContent=model.filtered?'Showing '+model.leafCount+' flagged ads (of '+D.ads.size+')':'Showing '+model.leafCount+' of '+D.ads.size+' ads';
     $('#dsum',el).innerHTML=summary();
     $('#dbanner',el).innerHTML=model.R.clamped?'<div class="banner">Range limited to the latest '+MAXD+' days.</div>':'';
-    if(!model.roots.length){sc.innerHTML='<div class="empty">'+(model.filtered?'No Red or Amber ads in this range.':'No ads match.')+'</div>';return;}
+    if(!model.roots.length){sc.innerHTML='<div class="empty">'+(model.filtered?'No ads match this filter in this range.':'No ads match.')+'</div>';return;}
     draw(CHUNK,0);
   }
   function toggle(n){
