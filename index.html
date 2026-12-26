@@ -48,8 +48,20 @@ table.g{border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:1
 .why.x{color:var(--mut)}.why.r{color:var(--bad)}.why.a{color:var(--warn)}
 .fl{color:var(--bad);font-weight:600}
 .tg{display:inline-block;width:16px;color:var(--mut);font-size:11px}
-.g tbody.blk .c1{box-shadow:inset 3px 0 0 var(--lv,var(--acc))}
-.g tbody.d0{--lv:var(--acc)}.g tbody.d1{--lv:#0f9d8a}.g tbody.d2{--lv:#c47f00}.g tbody.d3{--lv:#8a5cf6}
+/* Nested look: each level steps in by --ind (keep in sync with IND in the script). Every row of a block draws a vertical guide for each
+   ancestor level plus its own, so parent lines run down through their children, and each level has its own soft tint. */
+:root{--ind:20px;--l0:var(--acc);--l1:#0f9d8a;--l2:#c47f00;--l3:#8a5cf6}
+.g tbody.blk td{background-color:var(--tint)}
+.g tbody.blk tr.nh td{background-color:var(--tinth)}
+.g tbody.blk .c1{background-repeat:no-repeat;background-size:3px 100%}
+.g tbody.d0{--tint:color-mix(in srgb,var(--l0) 5%,var(--card));--tinth:color-mix(in srgb,var(--l0) 13%,var(--head))}
+.g tbody.d1{--tint:color-mix(in srgb,var(--l1) 6%,var(--card));--tinth:color-mix(in srgb,var(--l1) 14%,var(--head))}
+.g tbody.d2{--tint:color-mix(in srgb,var(--l2) 7%,var(--card));--tinth:color-mix(in srgb,var(--l2) 15%,var(--head))}
+.g tbody.d3{--tint:color-mix(in srgb,var(--l3) 7%,var(--card));--tinth:color-mix(in srgb,var(--l3) 15%,var(--head))}
+.g tbody.d0 .c1{background-image:linear-gradient(var(--l0),var(--l0));background-position:0 0}
+.g tbody.d1 .c1{background-image:linear-gradient(var(--l0),var(--l0)),linear-gradient(var(--l1),var(--l1));background-position:0 0,var(--ind) 0}
+.g tbody.d2 .c1{background-image:linear-gradient(var(--l0),var(--l0)),linear-gradient(var(--l1),var(--l1)),linear-gradient(var(--l2),var(--l2));background-position:0 0,var(--ind) 0,calc(var(--ind)*2) 0}
+.g tbody.d3 .c1{background-image:linear-gradient(var(--l0),var(--l0)),linear-gradient(var(--l1),var(--l1)),linear-gradient(var(--l2),var(--l2)),linear-gradient(var(--l3),var(--l3));background-position:0 0,var(--ind) 0,calc(var(--ind)*2) 0,calc(var(--ind)*3) 0}
 .adn{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ads,.sum{color:var(--mut);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sum b{color:var(--ink);font-weight:600}
@@ -489,6 +501,7 @@ const LV={
 const TAB_LEVELS={detail:['campaign','adset','ad'],model:['model','campaign','adset','ad'],zone:['zone','campaign','adset','ad']};
 const EXP={detail:new Set(),model:new Set(),zone:new Set()};   // expanded node keys per tab (everything starts collapsed)
 const ZERO8=[0,0,0,0,0,0,0,0];
+const IND=20;   // indent per level in px (keep in sync with --ind in the CSS)
 
 /* ---------- Scoring settings (tune everything here) ---------- */
 const SCORE={
@@ -756,7 +769,7 @@ function flatten(list,exp,out){
   return out;
 }
 function nodeHTML(n,ord,av,exp,levels,sm){
-  const t=n.tot,pad=n.depth*16,open=!n.leaf&&exp.has(n.pk);
+  const t=n.tot,pad=n.depth*IND,open=!n.leaf&&exp.has(n.pk);
   const cpl=t[1]>0&&t[0]>0?'₹'+nf.format(t[0]/t[1]):'–',cpq=t[3]>0&&t[0]>0?'₹'+nf.format(t[0]/t[3]):'–';
   let meta=LV[n.lv].n;
   if(!n.leaf){const nl=levels[n.depth+1],c=n.list.length,part=n.view&&n.view.length<c?n.view.length+' of ':'';meta+=' · '+part+c+' '+(c===1?LV[nl].n.toLowerCase():LV[nl].p);}
@@ -770,12 +783,12 @@ function nodeHTML(n,ord,av,exp,levels,sm){
     if((e.status==='r'||e.status==='a')&&e.why.length)why='<div class="why '+e.status+'">'+esc(e.why.join(' · '))+'</div>';
   }
   if(e&&!n.leaf&&(e.r||e.a))fl='<div class="fl">'+(e.r?e.r+' red':'')+(e.r&&e.a?', ':'')+(e.a?e.a+' amber':'')+(e.r+e.a===1?' ad':' ads')+' below</div>';
-  let h='<tbody class="blk d'+Math.min(n.depth,3)+'"><tr class="nh"><td class="c1'+(n.leaf?'':' tgl')+'" colspan="2" style="padding-left:'+(8+pad)+'px"'+
+  let h='<tbody class="blk d'+Math.min(n.depth,3)+'"><tr class="nh"><td class="c1'+(n.leaf?'':' tgl')+'" colspan="2" style="padding-left:'+(10+pad)+'px"'+
     (n.leaf?'':' data-n="'+n.id+'" tabindex="0" role="button" aria-expanded="'+open+'"')+'>'+
     '<div class="adn" title="'+esc(title)+'"><span class="tg">'+(n.leaf?'':open?'▾':'▸')+'</span>'+pill+esc(n.label)+'</div>'+
     '<div class="sum" style="padding-left:16px">'+meta+' · CPL <b>'+cpl+'</b> · CPQL <b>'+cpq+'</b></div>'+fl+why+'</td><td colspan="'+ord.length+'"></td></tr>';
   for(const def of DMET){
-    h+='<tr><td class="c1" style="padding-left:'+(24+pad)+'px">'+def.l+'</td>'+cellHTML('c2',val(def,t,av))+
+    h+='<tr><td class="c1" style="padding-left:'+(26+pad)+'px">'+def.l+'</td>'+cellHTML('c2',val(def,t,av))+
        ord.map(d=>cellHTML('',val(def,n.days[d]||ZERO8,av))).join('')+'</tr>';
   }
   return h+'</tbody>';
