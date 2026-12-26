@@ -497,7 +497,13 @@ const SCORE={
   minLeads:10,                                     // fewer leads than this in the period: not scored (grey)
   matureDays:3,                                    // Qualified and Lost/Not Connected only use leads older than this many days
   zeroLeadSpend:300,                               // spend at or above this with zero leads = Red straight away
-  skipCampaignWords:['RETARGETING'],               // campaigns whose name contains one of these (ignoring case, spaces, - and _) are not scored, nor their ad sets and ads
+  // Campaigns that are not scored (nor their ad sets and ads) and are not used as peers.
+  // words: found anywhere in the campaign name, ignoring case, spaces, - and _.
+  // codes: must be a whole word in the name (split at spaces, - and _), optionally followed by digits: WM, WM1, WM02 match; SWMP does not.
+  skipRules:[
+    {label:'Retargeting',words:['RETARGETING'],why:'retargeting campaign (no new leads expected)'},
+    {label:'WhatsApp',codes:['WM'],why:'WhatsApp campaign (Meta does not show lead data for these)'}
+  ],
   stopDays:3,                                      // no spend in the last this-many days (up to the latest spend date in the data) = Stopped (black)
   minPeers:8,                                      // peer group needs this many items, else fall back: model+zone > model > zone > all
   shrinkK:10,                                      // small samples are pulled toward the peer median (higher = stronger pull)
@@ -523,9 +529,13 @@ const STATUS_NAME={r:'Red',a:'Amber',g:'Green',n:'Not scored'};
 const med=a=>{const s=a.slice().sort((x,y)=>x-y),h=s.length>>1;return s.length%2?s[h]:(s[h-1]+s[h])/2;};
 // Latest date the data can be trusted up to: today (IST), or the last Meta lead date if the files are older.
 // Latest day that has any spend in the loaded data; "last 3 days" for Stopped is counted back from here.
-function isRetargeting(campaign){
-  const c=String(campaign==null?'':campaign).toUpperCase().replace(/[^A-Z0-9]/g,'');
-  return SCORE.skipCampaignWords.some(w=>{const k=String(w).toUpperCase().replace(/[^A-Z0-9]/g,'');return k&&c.includes(k);});
+function skipRuleOf(campaign){
+  const raw=String(campaign==null?'':campaign).toUpperCase(),c=raw.replace(/[^A-Z0-9]/g,''),toks=raw.split(/[^A-Z0-9]+/).filter(Boolean);
+  for(const r of SCORE.skipRules){
+    if((r.words||[]).some(w=>{const k=String(w).toUpperCase().replace(/[^A-Z0-9]/g,'');return k&&c.includes(k);}))return r;
+    if((r.codes||[]).some(w=>{const k=String(w).toUpperCase().replace(/[^A-Z0-9]/g,'');return k&&toks.some(t=>t===k||new RegExp('^'+k+'[0-9]+$').test(t));}))return r;
+  }
+  return null;
 }
 function spendEnd(){
   if(D._se!==undefined)return D._se;
@@ -580,12 +590,12 @@ function scoreTree(byId,R,av,ref){
   const map=new Map(),elig={campaign:[],adset:[],ad:[]};
   const dom=o=>{let b=GENERAL,bv=-1;for(const k in o)if(o[k]>bv){bv=o[k];b=k;}return b;};
   const grey=(e,why)=>{e.status='n';e.score=null;e.why=[];e.tip='Not scored: '+why;};
-  for(const n of byId)map.set(n.pk,{status:'',score:null,why:[],tip:'',r:0,a:0,risk:0,wasted:0,tot:0,stp:0,last:null,stopped:false,ltot:0,rt:0,retar:false});
-  // Retargeting: a node is skipped when every ad under it belongs to a retargeting campaign (these never generate new leads).
+  for(const n of byId)map.set(n.pk,{status:'',score:null,why:[],tip:'',r:0,a:0,risk:0,wasted:0,tot:0,stp:0,last:null,stopped:false,ltot:0,rt:0,retar:false,rule:null});
+  // Skipped campaigns (retargeting, WhatsApp): a node is skipped when every ad under it belongs to such a campaign.
   for(const n of byId){
     if(n.lv!=='ad')continue;
-    const rt=isRetargeting(n.a.campaign);
-    for(let p=n;p;p=p.par){const pe=map.get(p.pk);pe.ltot++;if(rt)pe.rt++;}
+    const rule=skipRuleOf(n.a.campaign);
+    for(let p=n;p;p=p.par){const pe=map.get(p.pk);pe.ltot++;if(rule){pe.rt++;if(!pe.rule)pe.rule=rule;}}
   }
   for(const n of byId){const e=map.get(n.pk);e.retar=SCORED.has(n.lv)&&e.ltot>0&&e.rt===e.ltot;}
   for(const n of byId){
@@ -597,7 +607,7 @@ function scoreTree(byId,R,av,ref){
       if(d<=cutoff){m.mleads+=c[1];m.mqual+=c[3];m.lnc+=c[6]+c[7];}
     }
     n.m=m;n.mdl=dom(n.ms);n.zn=dom(n.zs);
-    if(e.retar){grey(e,'retargeting campaign (no new leads expected), so it is not scored and not used as a peer.');continue;}
+    if(e.retar){grey(e,e.rule.why+', so it is not scored and not used as a peer.');continue;}
     const lim=SCORE.minSpendPerDay[n.lv],avg=m.act?m.sp/m.act:0;
     if(m.sp>=SCORE.zeroLeadSpend&&m.leads===0){
       e.status='r';e.score=0;e.why=['₹'+nf.format(m.sp)+' spent, 0 leads'];e.wasted=m.sp;
@@ -678,12 +688,12 @@ function scoreTree(byId,R,av,ref){
     for(const n of byId){const e=map.get(n.pk);e.stopped=SCORED.has(n.lv)&&e.tot>0&&e.stp===e.tot;}
   }
   // Roll Red / Amber ads up to their ad sets, campaigns, models and zones. "Spend at risk" = spend above what the same leads would cost at the peer median CPL.
-  const sum={ads:0,scored:0,r:0,a:0,g:0,n:0,x:0,rt:0,rSpend:0,spend:0,from,to,cutoff,se};
+  const sum={ads:0,scored:0,r:0,a:0,g:0,n:0,x:0,rt:0,skips:{},rSpend:0,spend:0,from,to,cutoff,se};
   for(const n of byId){
     if(n.lv!=='ad')continue;
     const e=map.get(n.pk);sum.ads++;
     if(e.stopped){sum.x++;continue;}
-    if(e.retar){sum.rt++;continue;}   // stopped ads are left out of Red / Amber: nothing to switch off
+    if(e.retar){sum.rt++;sum.skips[e.rule.label]=(sum.skips[e.rule.label]||0)+1;continue;}   // stopped ads are left out of Red / Amber: nothing to switch off
     if(e.status==='n'||!e.status){sum.n++;continue;}
     sum.scored++;sum[e.status]++;sum.spend+=n.m.sp;
     if(e.status==='r'||e.status==='a'){
@@ -756,7 +766,7 @@ function nodeHTML(n,ord,av,exp,levels,sm){
     pill='<span class="sc x" title="'+esc('Stopped: no spend in the last '+SCORE.stopDays+' days. Last spend '+dlabel(e.last)+'.'+(e.tip?'\n'+e.tip.replace(/^Score/,'Last score'):''))+'">Stopped</span>';
     why='<div class="why x">Last spend '+dlabel(e.last)+'</div>';
   }else if(e&&e.status){
-    pill='<span class="sc '+e.status+'" title="'+esc(e.tip)+'">'+(e.retar?'Retargeting':e.score==null?'–':e.score)+'</span>';
+    pill='<span class="sc '+e.status+'" title="'+esc(e.tip)+'">'+(e.retar?e.rule.label:e.score==null?'–':e.score)+'</span>';
     if((e.status==='r'||e.status==='a')&&e.why.length)why='<div class="why '+e.status+'">'+esc(e.why.join(' · '))+'</div>';
   }
   if(e&&!n.leaf&&(e.r||e.a))fl='<div class="fl">'+(e.r?e.r+' red':'')+(e.r&&e.a?', ':'')+(e.a?e.a+' amber':'')+(e.r+e.a===1?' ad':' ads')+' below</div>';
@@ -801,7 +811,7 @@ function renderReview(el,tab){
     if(s.from>s.to)return 'Scoring period is empty: data before '+dlabel(SCORE.startDate)+' is ignored by scores.';
     const p=s.spend>0?Math.round(100*s.rSpend/s.spend):0;
     return 'Scores use '+dlabel(s.from)+' to '+dlabel(s.to)+' (Qualified and Lost / Not Connected only up to '+dlabel(s.cutoff)+'). Ads scored: '+nf.format(s.scored)+' of '+nf.format(s.ads)+
-      ' · <b style="color:var(--bad)">Red '+nf.format(s.r)+'</b> (₹'+nf.format(s.rSpend)+', '+p+'% of scored spend) · <b style="color:var(--warn)">Amber '+nf.format(s.a)+'</b> · Green '+nf.format(s.g)+' · Not scored '+nf.format(s.n)+' · Retargeting '+nf.format(s.rt)+' (skipped) · <b>Stopped '+nf.format(s.x)+'</b> (no spend in the last '+SCORE.stopDays+' days up to '+(s.se?dlabel(s.se):'-')+'; left out of Red and Amber). Hover a score for details.';
+      ' · <b style="color:var(--bad)">Red '+nf.format(s.r)+'</b> (₹'+nf.format(s.rSpend)+', '+p+'% of scored spend) · <b style="color:var(--warn)">Amber '+nf.format(s.a)+'</b> · Green '+nf.format(s.g)+' · Not scored '+nf.format(s.n)+(s.rt?' · Skipped: '+Object.keys(s.skips).map(k=>k+' '+nf.format(s.skips[k])).join(', '):'')+' · <b>Stopped '+nf.format(s.x)+'</b> (no spend in the last '+SCORE.stopDays+' days up to '+(s.se?dlabel(s.se):'-')+'; left out of Red and Amber). Hover a score for details.';
   }
   function build(auto){
     model=reviewModel(tab);
@@ -1030,7 +1040,7 @@ document.addEventListener('drop',e=>{const z=e.target.closest('.drop');if(z){e.p
   recompute();
   if(!EMB&&!S.files.spend&&!S.files.leads)S.tab='data';
   render();
-  window.__app={S,isRetargeting,get D(){return D;},compute,recompute,render,parseDT,cleanPhone,parseCSV,modelOf,zoneOf,SCORE,getScores,TAB_LEVELS,curRange};
+  window.__app={S,skipRuleOf,get D(){return D;},compute,recompute,render,parseDT,cleanPhone,parseCSV,modelOf,zoneOf,SCORE,getScores,TAB_LEVELS,curRange};
 })();
 })();
 </script>
